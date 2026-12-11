@@ -237,13 +237,25 @@ export class MonitoringHttpInterceptor implements HttpInterceptor {
           };
           tryCaptureResourceTiming();
 
+          // The response size is measured once per response and reused: without a content-length header
+          // getResponseSize stringifies the whole body, and applySpanContext reads it three times and can run
+          // twice (here and after the resource-timing retry), which cost up to six full stringifies per response
+          // on the main thread. The value is the same each time, so measuring once changes nothing recorded.
+          let measuredResponseSize: number | null = null;
+          const responseSize = (): number => {
+            if (measuredResponseSize === null) {
+              measuredResponseSize = this.getResponseSize(event);
+            }
+            return measuredResponseSize;
+          };
+
           const applySpanContext = (): void => {
             span.context.http = {
               ...span.context.http!,
               statusCode: event.status,
               response: {
                 headers: this.extractHeaders(event.headers),
-                size: this.getResponseSize(event)
+                size: responseSize()
               },
               timing: httpTiming,
               detailedTiming
@@ -251,7 +263,7 @@ export class MonitoringHttpInterceptor implements HttpInterceptor {
             span.context.tags = {
               ...span.context.tags,
               'http.status_code': event.status.toString(),
-              'http.response.size': this.getResponseSize(event).toString()
+              'http.response.size': responseSize().toString()
             };
             span.context.custom = {
               ...span.context.custom,
@@ -260,7 +272,7 @@ export class MonitoringHttpInterceptor implements HttpInterceptor {
                 httpTiming,
                 detailedTiming,
                 timing: { startWallTime, endWallTime },
-                transferSize: this.getResponseSize(event),
+                transferSize: responseSize(),
                 success: true
               }
             };
